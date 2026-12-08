@@ -36,7 +36,13 @@ jobs:
             curl -L --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/toolchain.tar.bz2 https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--musl--stable-2024.02-1.tar.bz2
             tar -xjf /tmp/toolchain.tar.bz2 -C /tmp/cross
           fi
-          GCC_BIN=$(find /tmp/cross -name '*-gcc' -type f -path '*/bin/*' | grep -E 'musleabihf-gcc' | head -1)
+          # Bootlin's gcc is a symlink (toolchain-wrapper), so do NOT use -type f.
+          GCC_BIN=$(find /tmp/cross -name '*-gcc' -path '*/bin/*' \( -type f -o -type l \) | grep -E 'musleabihf-gcc$' | head -1)
+          if [ -z "$GCC_BIN" ]; then
+            echo "ERROR: no cross gcc found under /tmp/cross"
+            find /tmp/cross -maxdepth 4 -name '*gcc*' | head -20
+            exit 1
+          fi
           echo "gcc: $GCC_BIN"
           CROSS_BIN=$(dirname "$GCC_BIN")
           echo "cross bin: $CROSS_BIN"
@@ -46,7 +52,7 @@ jobs:
             ln -sf "$(basename "$GCC_BIN")" "$CROSS_BIN/arm-linux-musleabihf-gcc"
           fi
           # Same for readelf used in the final check.
-          READELF_BIN=$(find /tmp/cross -name '*-readelf' -type f -path '*/bin/*' | head -1)
+          READELF_BIN=$(find /tmp/cross -name '*-readelf' -path '*/bin/*' \( -type f -o -type l \) | head -1)
           if [ -n "$READELF_BIN" ] && [ ! -x "$CROSS_BIN/arm-linux-musleabihf-readelf" ]; then
             ln -sf "$(basename "$READELF_BIN")" "$CROSS_BIN/arm-linux-musleabihf-readelf"
           fi
