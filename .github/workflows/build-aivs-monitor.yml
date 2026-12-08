@@ -47,21 +47,21 @@ jobs:
           CROSS_BIN=$(dirname "$GCC_BIN")
           echo "cross bin: $CROSS_BIN"
           echo "$CROSS_BIN" >> "$GITHUB_PATH"
-          # Normalize the compiler name so later steps can always use arm-linux-musleabihf-gcc.
-          if [ ! -x "$CROSS_BIN/arm-linux-musleabihf-gcc" ]; then
-            ln -sf "$(basename "$GCC_BIN")" "$CROSS_BIN/arm-linux-musleabihf-gcc"
-          fi
-          # Same for readelf used in the final check.
-          READELF_BIN=$(find /tmp/cross -name '*-readelf' -path '*/bin/*' \( -type f -o -type l \) | head -1)
-          if [ -n "$READELF_BIN" ] && [ ! -x "$CROSS_BIN/arm-linux-musleabihf-readelf" ]; then
-            ln -sf "$(basename "$READELF_BIN")" "$CROSS_BIN/arm-linux-musleabihf-readelf"
-          fi
+          # Export the DETECTED compiler name + tuple for later steps.
+          # Do NOT rename/symlink the compiler: Bootlin's gcc is a
+          # toolchain-wrapper that derives the real binary name from argv[0],
+          # so invoking it under a different name breaks it.
+          CROSS_GCC=$(basename "$GCC_BIN")
+          CROSS_TUPLE=${CROSS_GCC%-gcc}
+          echo "CROSS_GCC=$CROSS_GCC" >> "$GITHUB_ENV"
+          echo "CROSS_TUPLE=$CROSS_TUPLE" >> "$GITHUB_ENV"
+          echo "CROSS_GCC=$CROSS_GCC CROSS_TUPLE=$CROSS_TUPLE"
           ls "$CROSS_BIN" | head
 
       - name: Sanity-check the cross compiler
         run: |
           echo 'int main(){return 42;}' > /tmp/hello.c
-          arm-linux-musleabihf-gcc -static -o /tmp/hello-arm /tmp/hello.c
+          "$CROSS_GCC" -static -o /tmp/hello-arm /tmp/hello.c
           file /tmp/hello-arm
 
       - name: Build json-c (static)
@@ -71,7 +71,7 @@ jobs:
           cmake -S /tmp/json-c -B /tmp/json-c/build \
             -DCMAKE_SYSTEM_NAME=Linux \
             -DCMAKE_SYSTEM_PROCESSOR=arm \
-            -DCMAKE_C_COMPILER=arm-linux-musleabihf-gcc \
+            -DCMAKE_C_COMPILER="$CROSS_GCC" \
             -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/staging" \
             -DBUILD_SHARED_LIBS=OFF \
             -DBUILD_TESTING=OFF
@@ -84,7 +84,7 @@ jobs:
           curl -L --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/curl.tar.gz https://github.com/curl/curl/releases/download/curl-7_59_0/curl-7.59.0.tar.gz
           mkdir -p /tmp/curl && tar -xzf /tmp/curl.tar.gz -C /tmp/curl --strip-components=1
           cd /tmp/curl
-          ./configure --host=arm-linux-musleabihf \
+          ./configure --host="$CROSS_TUPLE" \
             --prefix="$GITHUB_WORKSPACE/staging" \
             --without-ssl --disable-shared --enable-static \
             --disable-ldap --disable-ldaps
@@ -95,14 +95,14 @@ jobs:
       - name: Build aivs-monitor (fully static)
         run: |
           cd src/apps/aivs-monitor
-          arm-linux-musleabihf-gcc -O2 -march=armv7-a \
+          "$CROSS_GCC" -O2 -march=armv7-a \
             -I"$GITHUB_WORKSPACE/staging/include" -I. \
             main.c json.c monitor.c -o aivs-monitor \
             "$GITHUB_WORKSPACE/staging/lib/libjson-c.a" \
             "$GITHUB_WORKSPACE/staging/lib/libcurl.a" \
             -lm -lpthread -static
           file aivs-monitor
-          arm-linux-musleabihf-readelf -h aivs-monitor | grep -i "machine\|class"
+          "${CROSS_TUPLE}-readelf" -h aivs-monitor | grep -i "machine\|class"
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
