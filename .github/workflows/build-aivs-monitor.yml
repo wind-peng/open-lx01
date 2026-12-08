@@ -26,12 +26,30 @@ jobs:
 
       - name: Download prebuilt musl cross toolchain
         run: |
-          curl -L -o /tmp/arm-linux-musleabihf-cross.tgz https://musl.cc/arm-linux-musleabihf-cross.tgz
+          set -e
           mkdir -p /tmp/cross
-          tar -xzf /tmp/arm-linux-musleabihf-cross.tgz -C /tmp/cross
-          CROSS_BIN=$(dirname "$(find /tmp/cross -name 'arm-linux-musleabihf-gcc' -type f | head -1)")
+          # musl.cc can be unreachable from some runners; retry, then fall back to Bootlin.
+          if curl -L --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/toolchain.tgz https://musl.cc/arm-linux-musleabihf-cross.tgz; then
+            tar -xzf /tmp/toolchain.tgz -C /tmp/cross
+          else
+            echo "musl.cc failed, falling back to Bootlin"
+            curl -L --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/toolchain.tar.bz2 https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--musl--stable-2024.02-1.tar.bz2
+            tar -xjf /tmp/toolchain.tar.bz2 -C /tmp/cross
+          fi
+          GCC_BIN=$(find /tmp/cross -name '*-gcc' -type f -path '*/bin/*' | grep -E 'musleabihf-gcc' | head -1)
+          echo "gcc: $GCC_BIN"
+          CROSS_BIN=$(dirname "$GCC_BIN")
           echo "cross bin: $CROSS_BIN"
           echo "$CROSS_BIN" >> "$GITHUB_PATH"
+          # Normalize the compiler name so later steps can always use arm-linux-musleabihf-gcc.
+          if [ ! -x "$CROSS_BIN/arm-linux-musleabihf-gcc" ]; then
+            ln -sf "$(basename "$GCC_BIN")" "$CROSS_BIN/arm-linux-musleabihf-gcc"
+          fi
+          # Same for readelf used in the final check.
+          READELF_BIN=$(find /tmp/cross -name '*-readelf' -type f -path '*/bin/*' | head -1)
+          if [ -n "$READELF_BIN" ] && [ ! -x "$CROSS_BIN/arm-linux-musleabihf-readelf" ]; then
+            ln -sf "$(basename "$READELF_BIN")" "$CROSS_BIN/arm-linux-musleabihf-readelf"
+          fi
           ls "$CROSS_BIN" | head
 
       - name: Sanity-check the cross compiler
@@ -42,7 +60,7 @@ jobs:
 
       - name: Build json-c (static)
         run: |
-          curl -L -o /tmp/json-c.tar.gz https://github.com/json-c/json-c/archive/json-c-0.17-20230812.tar.gz
+          curl -L --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/json-c.tar.gz https://github.com/json-c/json-c/archive/json-c-0.17-20230812.tar.gz
           mkdir -p /tmp/json-c && tar -xzf /tmp/json-c.tar.gz -C /tmp/json-c --strip-components=1
           cmake -S /tmp/json-c -B /tmp/json-c/build \
             -DCMAKE_SYSTEM_NAME=Linux \
@@ -57,7 +75,7 @@ jobs:
 
       - name: Build curl (static, no SSL - the server is plain HTTP)
         run: |
-          curl -L -o /tmp/curl.tar.gz https://github.com/curl/curl/releases/download/curl-7_59_0/curl-7.59.0.tar.gz
+          curl -L --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/curl.tar.gz https://github.com/curl/curl/releases/download/curl-7_59_0/curl-7.59.0.tar.gz
           mkdir -p /tmp/curl && tar -xzf /tmp/curl.tar.gz -C /tmp/curl --strip-components=1
           cd /tmp/curl
           ./configure --host=arm-linux-musleabihf \
