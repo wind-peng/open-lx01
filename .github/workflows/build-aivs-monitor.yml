@@ -1,0 +1,88 @@
+name: Build aivs-monitor (ARMv7 musl)
+
+# Cross-compile src/apps/aivs-monitor for the Xiaomi XiaoAi Speaker Mini (LX01).
+# Uses a PREBUILT musl cross toolchain from musl.cc (no musl-cross-make, no Docker).
+# Produces a fully static ARMv7 binary, so it has no runtime library
+# dependencies on the speaker (avoids the libjson-c.so.5 vs .so.2 mismatch).
+# The binary is uploaded as an artifact.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/apps/aivs-monitor/**'
+      - '.github/workflows/build-aivs-monitor.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config
+
+      - name: Download prebuilt musl cross toolchain
+        run: |
+          curl -L -o /tmp/arm-linux-musleabihf-cross.tgz https://musl.cc/arm-linux-musleabihf-cross.tgz
+          mkdir -p /tmp/cross
+          tar -xzf /tmp/arm-linux-musleabihf-cross.tgz -C /tmp/cross
+          CROSS_BIN=$(dirname "$(find /tmp/cross -name 'arm-linux-musleabihf-gcc' -type f | head -1)")
+          echo "cross bin: $CROSS_BIN"
+          echo "$CROSS_BIN" >> "$GITHUB_PATH"
+          ls "$CROSS_BIN" | head
+
+      - name: Sanity-check the cross compiler
+        run: |
+          echo 'int main(){return 42;}' > /tmp/hello.c
+          arm-linux-musleabihf-gcc -static -o /tmp/hello-arm /tmp/hello.c
+          file /tmp/hello-arm
+
+      - name: Build json-c (static)
+        run: |
+          curl -L -o /tmp/json-c.tar.gz https://github.com/json-c/json-c/archive/json-c-0.17-20230812.tar.gz
+          mkdir -p /tmp/json-c && tar -xzf /tmp/json-c.tar.gz -C /tmp/json-c --strip-components=1
+          cmake -S /tmp/json-c -B /tmp/json-c/build \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER=arm-linux-musleabihf-gcc \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/staging" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_TESTING=OFF
+          cmake --build /tmp/json-c/build -j"$(nproc)"
+          cmake --install /tmp/json-c/build
+          ls "$GITHUB_WORKSPACE/staging/lib/" | grep json
+
+      - name: Build curl (static, no SSL - the server is plain HTTP)
+        run: |
+          curl -L -o /tmp/curl.tar.gz https://github.com/curl/curl/releases/download/curl-7_59_0/curl-7.59.0.tar.gz
+          mkdir -p /tmp/curl && tar -xzf /tmp/curl.tar.gz -C /tmp/curl --strip-components=1
+          cd /tmp/curl
+          ./configure --host=arm-linux-musleabihf \
+            --prefix="$GITHUB_WORKSPACE/staging" \
+            --without-ssl --disable-shared --enable-static \
+            --disable-ldap --disable-ldaps
+          make -j"$(nproc)"
+          make install
+          ls "$GITHUB_WORKSPACE/staging/lib/" | grep curl
+
+      - name: Build aivs-monitor (fully static)
+        run: |
+          cd src/apps/aivs-monitor
+          arm-linux-musleabihf-gcc -O2 -march=armv7-a \
+            -I"$GITHUB_WORKSPACE/staging/include" -I. \
+            main.c json.c monitor.c -o aivs-monitor \
+            "$GITHUB_WORKSPACE/staging/lib/libjson-c.a" \
+            "$GITHUB_WORKSPACE/staging/lib/libcurl.a" \
+            -lm -lpthread -static
+          file aivs-monitor
+          arm-linux-musleabihf-readelf -h aivs-monitor | grep -i "machine\|class"
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: aivs-monitor-armv7-musl
+          path: src/apps/aivs-monitor/aivs-monitor
+          if-no-files-found: error
